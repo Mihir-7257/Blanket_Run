@@ -4,3 +4,5 @@ samconfig.toml
 .env
 .env.*
 .sandbox-url.txt
+plan.md
+*.zip
