@@ -56,10 +56,16 @@ Resources:
       Events:
         Root:
           Type: HttpApi
-          Properties: { ApiId: !Ref Api, Path: /, Method: GET }
+          Properties:
+            ApiId: !Ref Api
+            Path: /
+            Method: GET
         Any:
           Type: HttpApi
-          Properties: { ApiId: !Ref Api, Path: /{proxy+}, Method: ANY }
+          Properties:
+            ApiId: !Ref Api
+            Path: '/{proxy+}'
+            Method: ANY
 
   SweepFunction:
     Type: AWS::Serverless::Function
