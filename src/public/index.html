@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#cfe3f7">
+  <title>Blanket Run</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Unbounded:wght@600;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <canvas id="snow" aria-hidden="true"></canvas>
+
+  <header class="hero">
+    <div class="hero-inner">
+      <div class="chips">
+        <span class="chip mono" data-snowcap><span class="live-dot"></span>Live tonight</span>
+        <span class="chip mono" data-snowcap>Winter Hacks · Delhi night shelters</span>
+        <span class="chip mono" id="store" data-snowcap>Connecting…</span>
+      </div>
+      <h1 class="title"><span>Blanket</span> <span>Run</span></h1>
+      <p class="lede">Get donated blankets and jackets to the night shelters that asked for them. One shared board, so nobody claims the same bundle twice.</p>
+
+      <div class="who" id="who" data-snowcap>
+        <span class="avatar" id="avatar" aria-hidden="true">?</span>
+        <label for="volunteer" class="mono">You are</label>
+        <input id="volunteer" maxlength="40" placeholder="Type your name to start" autocomplete="nickname">
+        <span class="who-tip" id="who-tip">Start here</span>
+      </div>
+
+      <ol class="how" aria-label="How a run works">
+        <li><b>1</b><span>Claim a suggested run</span></li>
+        <li><b>2</b><span>Pick it up at the collection point</span></li>
+        <li><b>3</b><span>Drop it at the shelter</span></li>
+      </ol>
+    </div>
+  </header>
+
+  <section class="stats" aria-live="polite">
+    <div class="stat" data-snowcap><span class="mono">Still needed</span><b data-stat="open">0</b><i class="stat-bar"><i id="stat-fill"></i></i></div>
+    <div class="stat" data-snowcap><span class="mono">On the way</span><b data-stat="pledged">0</b></div>
+    <div class="stat" data-snowcap><span class="mono">Delivered</span><b data-stat="delivered">0</b></div>
+    <div class="stat" data-snowcap><span class="mono">Volunteers out</span><b data-stat="vols">0</b></div>
+  </section>
+
+  <main class="grid">
+    <div class="col">
+      <section class="card" data-snowcap>
+        <div class="card-head">
+          <h2>Suggested runs</h2>
+          <button id="race" class="btn ghost" title="Two volunteers tap Claim on the same bundle at the same moment">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1 3 9h4l-1 6 6-8H8z" fill="currentColor"/></svg>
+            Try a double claim
+          </button>
+        </div>
+        <p class="hint">Shortest trips first. Two suggestions never promise the same stock.</p>
+        <ul id="suggestions" class="list"><li class="skeleton"></li><li class="skeleton"></li><li class="skeleton"></li></ul>
+      </section>
+      <section class="card" data-snowcap>
+        <div class="card-head"><h2>My runs</h2><span class="count mono" id="mine-count"></span></div>
+        <ul id="mine" class="list"></ul>
+      </section>
+      <section class="card" data-snowcap>
+        <h2>Everyone's runs</h2>
+        <ul id="others" class="list compact"></ul>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card map-card" data-snowcap>
+        <div class="card-head">
+          <h2>Tonight's map</h2>
+          <span class="legend mono"><i class="lg-point"></i>Collection <i class="lg-shelter"></i>Shelter <i class="lg-run"></i>Run</span>
+        </div>
+        <svg id="map" viewBox="0 0 600 380" role="img" aria-label="Map of collection points, shelters and active runs"></svg>
+      </section>
+      <section class="card" data-snowcap>
+        <h2>Shelters asking</h2>
+        <p class="hint legend-row">
+          <span><i class="key k-del"></i>Delivered</span>
+          <span><i class="key k-pl"></i>On the way</span>
+          <span><i class="key k-open"></i>Still needed</span>
+        </p>
+        <ul id="shelters" class="list"><li class="skeleton tall"></li><li class="skeleton tall"></li></ul>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card" data-snowcap>
+        <h2>Collection points</h2>
+        <ul id="points" class="list"><li class="skeleton"></li><li class="skeleton"></li></ul>
+        <form id="donate" class="donate">
+          <h3>Log a donation</h3>
+          <select id="d-point" aria-label="Collection point"></select>
+          <div class="donate-row">
+            <select id="d-cat" aria-label="Item"></select>
+            <div class="stepper">
+              <button type="button" class="step" data-step="-5" aria-label="Five fewer">−</button>
+              <input id="d-qty" type="number" min="1" max="500" value="10" aria-label="Quantity">
+              <button type="button" class="step" data-step="5" aria-label="Five more">+</button>
+            </div>
+          </div>
+          <button type="submit" class="btn">Add to stock</button>
+        </form>
+      </section>
+      <section class="card" data-snowcap>
+        <div class="card-head">
+          <h2>Activity</h2>
+          <button id="reset" class="btn ghost small">Reset demo</button>
+        </div>
+        <ol id="log" class="log"></ol>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot mono">Built for Winter Hacks · AWS Lambda, API Gateway, DynamoDB &amp; EventBridge</footer>
+
+  <div id="toasts" class="toasts" aria-live="assertive"></div>
+
+  <dialog id="need-dialog">
+    <form method="dialog" id="need-form">
+      <h3 id="need-title">Update need</h3>
+      <p class="hint" id="need-hint"></p>
+      <label>How many does the shelter need in total?
+        <div class="stepper big">
+          <button type="button" class="step" data-step="-5" aria-label="Five fewer">−</button>
+          <input id="need-input" type="number" min="0" max="5000" required>
+          <button type="button" class="step" data-step="5" aria-label="Five more">+</button>
+        </div>
+      </label>
+      <div class="row">
+        <button value="cancel" class="btn ghost" formnovalidate>Cancel</button>
+        <button value="save" id="need-save" class="btn">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

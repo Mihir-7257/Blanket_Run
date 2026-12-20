@@ -1,0 +1,93 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Blanket Run - match donated winter clothing to night-shelter requests without double claims.
+
+Parameters:
+  AllowReset:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Allow POST /api/reset (handy for demos; turn off for real use).
+  StaleMinutes:
+    Type: Number
+    Default: 120
+    MinValue: 5
+    MaxValue: 1440
+    Description: Auto-release claimed (unpicked) runs after this many minutes via EventBridge.
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 256
+    Timeout: 10
+
+Resources:
+  BlanketTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+
+  Api:
+    Type: AWS::Serverless::HttpApi
+
+  AppFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref BlanketTable
+          ALLOW_RESET: !Ref AllowReset
+          STALE_MINUTES: !Ref StaleMinutes
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BlanketTable
+      Events:
+        Root:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: /, Method: GET }
+        Any:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: /{proxy+}, Method: ANY }
+
+  SweepFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: sweep.handler
+      Timeout: 30
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref BlanketTable
+          STALE_MINUTES: !Ref StaleMinutes
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BlanketTable
+      Events:
+        StaleClaimSweep:
+          Type: Schedule
+          Properties:
+            Schedule: rate(10 minutes)
+            Description: Auto-release Blanket Run claims left unpicked past StaleMinutes.
+
+Outputs:
+  AppUrl:
+    Description: Open this to use Blanket Run
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/
+  TableName:
+    Value: !Ref BlanketTable
+  AppFunctionName:
+    Value: !Ref AppFunction
+  SweepFunctionName:
+    Value: !Ref SweepFunction

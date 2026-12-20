@@ -1,0 +1,14 @@
+{
+  "name": "blanket-run",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Match donated winter clothing to night-shelter requests without double claims. AWS Lambda + API Gateway + DynamoDB + EventBridge.",
+  "scripts": {
+    "start": "node local-server.mjs",
+    "test": "node --test",
+    "race": "node scripts/race.mjs",
+    "verify:live": "node scripts/verify-live.mjs",
+    "deploy": "sam build && sam deploy --guided"
+  }
+}
