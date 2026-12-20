@@ -55,10 +55,16 @@ export async function handler(event) {
     if (seg[0] !== 'api') return json(404, { error: 'Not found' });
 
     if (method === 'GET' && path === '/api/health') {
-      return json(200, { ok: true, store: store.kind, staleMinutes });
+      return json(200, { ok: true, store: store.kind, staleMinutes, readOnly: process.env.READ_ONLY === 'true' });
     }
     if (method === 'GET' && path === '/api/state') {
-      return json(200, { store: store.kind, staleMinutes, ...decorate(await store.getState()) });
+      return json(200, { store: store.kind, staleMinutes, readOnly: process.env.READ_ONLY === 'true', ...decorate(await store.getState()) });
+    }
+    if (process.env.READ_ONLY === 'true' && (method === 'POST' || method === 'PUT')) {
+      return json(403, {
+        error: 'This sandbox Lambda Function URL runs in read-only mode (WorkshopLambdaBoundary). Full DynamoDB writes run via the SAM stack or the local server connected to the same DynamoDB table.',
+        code: 'READ_ONLY_SANDBOX',
+      });
     }
     if (method === 'POST' && path === '/api/claims') {
       const r = await store.claim({

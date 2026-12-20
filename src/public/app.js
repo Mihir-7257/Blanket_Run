@@ -143,10 +143,15 @@ function render(force = false) {
   sig = s2;
 
   const store = $('#store');
-  store.textContent = state.store === 'dynamodb' ? 'Live on AWS · DynamoDB' : 'Local · in-memory';
-  store.title = state.store === 'dynamodb'
-    ? `Backed by DynamoDB TransactWriteItems + EventBridge stale-claim sweep (${state.staleMinutes ?? 120}m)`
-    : 'Running locally with in-memory atomic transactions';
+  if (state.store === 'dynamodb') {
+    store.textContent = state.readOnly ? 'Live on AWS · DynamoDB (read-only view)' : 'Live on AWS · DynamoDB';
+    store.title = state.readOnly
+      ? 'Live Lambda Function URL reading real Amazon DynamoDB (WorkshopLambdaBoundary is read-only; full writes run via SAM or local server connected to DynamoDB)'
+      : `Backed by DynamoDB TransactWriteItems + EventBridge stale-claim sweep (${state.staleMinutes ?? 120}m)`;
+  } else {
+    store.textContent = 'Local · in-memory';
+    store.title = 'Running locally with in-memory atomic transactions';
+  }
   store.classList.toggle('aws', state.store === 'dynamodb');
 
   // stats

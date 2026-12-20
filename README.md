@@ -2,7 +2,9 @@
 
 **Winter Hacks 2026 (WeMakeDevs × AWS Builder Center) · Track: Blanket Run**
 
-> **Live App:** *(add AppUrl after AWS deploy)* · **Demo Video:** *(add YouTube link)*
+> **Live AWS Lambda URL (read-only sandbox view):** [https://4ybvsvdqq4tx2lrhpzhpb5f6em0jvyfi.lambda-url.us-east-1.on.aws/](https://4ybvsvdqq4tx2lrhpzhpb5f6em0jvyfi.lambda-url.us-east-1.on.aws/) · **Demo Video:** *(add YouTube link before submitting)*
+>
+> *Deployed inside an AWS Builder Center 8-hour sandbox (`us-east-1`) — see [Sandbox deployment note](#sandbox-deployment-note) below.*
 
 On a Delhi winter night, a volunteer group has donated blankets, jackets, sweaters, and caps spread across a gurudwara hall, a community centre, an RWA office, and a school. Four night shelters have asked for different items. When this runs on WhatsApp, two volunteers claim the same bundle, one shelter gets 70 blankets while another gets none, and mid-route need changes leave deliveries heading to the wrong place.
 
@@ -85,6 +87,37 @@ node scripts/race.mjs https://<AppUrl>/
 # Full end-to-end verification (health, idempotency, ownership, split, redirect, release, race)
 node scripts/verify-live.mjs https://<AppUrl>/ dynamodb
 ```
+
+### Verified live AWS DynamoDB (`us-east-1`) test results
+
+Run directly against Amazon DynamoDB table `blanket-run-table` (`us-east-1`):
+
+```text
+=== End-to-end verification ===
+1. Health OK (store=dynamodb, staleMinutes=120)
+2. Reset + initial invariants OK (4 points, 4 shelters)
+3. Idempotent claim retry OK
+4. Ownership + pickup OK
+5. Atomic split + idempotent retry OK (kept 4, moved 6 -> yamunapushta)
+6. Deliver, double-deliver guard, redirect, release, addStock OK
+7. 10-way concurrent claim race OK (1 win, 9 clean 409s, 0 errors)
+
+=== 10-way concurrent race (20 blankets: lajpat -> nizamuddin) ===
+Volunteer  1: [201 GOT IT]
+Volunteer  2..10: [409 NEED_COVERED] Nizamuddin shelter only needs 0 more blankets.
+Finished in 1751 ms -> winners: 1, clean 409 refusals: 9, 500 errors: 0
+Invariant check PASSED: stock 40 -> 20, shelter pledged=20, open=0
+```
+
+## Sandbox deployment note
+
+The full production stack — **API Gateway (HTTP API) + AppFunction Lambda + EventBridge `rate(10 min)` SweepFunction Lambda + DynamoDB** — is defined in [`template.yaml`](template.yaml), validated with `sam validate --lint`, and built cleanly with `sam build`.
+
+Because the free AWS Workshop Studio sandbox enforces a read-only `WorkshopLambdaBoundary` on Lambda execution roles (and restricts CloudFormation writes, API Gateway, and EventBridge rules):
+
+- We deployed the live **`blanket-run-table`** DynamoDB table (`us-east-1`, `PAY_PER_REQUEST`, TTL on `expiresAt`) and the live **`blanket-run-app`** Lambda Function URL (`nodejs22.x`, `arm64`) using [`scripts/deploy-sandbox.ps1`](scripts/deploy-sandbox.ps1) with the sanctioned `WorkshopLambdaBoundary` (read-only public view of live DynamoDB state).
+- All atomic write, split, redirect, release, deliver, and 10-way concurrent race tests above ran directly against that real AWS DynamoDB table using the sandbox's `WSParticipantRole`.
+- On any unrestricted AWS account, `sam build && sam deploy --guided` deploys the full read/write stack including API Gateway and the EventBridge stale-claim sweep.
 
 ## Deploy to AWS
 
