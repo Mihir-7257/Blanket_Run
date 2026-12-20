@@ -1,111 +1,145 @@
 # Blanket Run
 
-Winter Hacks 2026 (WeMakeDevs x AWS Builder Center) | Team Akatsuki
+**Get donated winter clothing to the night shelters that asked for it, without two volunteers grabbing the same bundle.**
 
-Live Lambda URL (read-only sandbox view, `us-east-1`): https://4ybvsvdqq4tx2lrhpzhpb5f6em0jvyfi.lambda-url.us-east-1.on.aws/
-Demo video: *(add YouTube link before submitting)*
+Winter Hacks 2026 (WeMakeDevs × AWS Builder Center) · Idea track: *Blanket Run* · Team Akatsuki
 
-## Problem
+| | |
+|---|---|
+| **Demo video** | https://youtu.be/zv7_oz5O6FU |
+| **Live on AWS** | https://4ybvsvdqq4tx2lrhpzhpb5f6em0jvyfi.lambda-url.us-east-1.on.aws/ (Lambda + DynamoDB, read-only sandbox view, expires 21 Dec) |
+| **Built with** | AWS Lambda · Amazon DynamoDB · Amazon API Gateway · Amazon EventBridge · AWS SAM |
 
-On a cold night in Delhi, donated blankets, jackets, sweaters, and caps get dropped off across collection points (gurudwaras, community centres, RWA offices, schools), while night shelters each ask for different quantities. When teams coordinate over WhatsApp, two volunteers claim the same bundle, one shelter ends up with extras while another stays short, and when a shelter's need drops mid-trip nobody notices in time.
+---
 
-## What Blanket Run does
+## Who it's for
 
-- Shows live stock at each collection point and logs new donations.
-- Shows what each shelter needs, split into delivered, on the way, and still needed.
-- Suggests runs shortest-trip first without promising the same stock or open need twice.
-- Lets volunteers claim a run, mark it picked up, mark it delivered, release it back, redirect all of it, or split part of it to another shelter if a need drops mid-route.
-- Plots collection points, shelters, and active routes on a map.
+A volunteer coordinator in Delhi on a cold December night. Donated blankets, jackets, sweaters and caps are piling up at a gurudwara hall, a community centre and two RWA offices. Four night shelters have each asked for different things.
 
-## Concurrency & data integrity
+Today this runs on a WhatsApp group:
 
-The backend keeps stock and shelter counts consistent under concurrent updates without locks or a separate queue.
+- Two volunteers both say "I'll take the Lajpat Nagar blankets". One of them drives there for nothing.
+- One shelter gets 70 blankets while another gets none.
+- A shelter's need drops mid-evening, and the runs already on the road still go there.
 
-### 1. Claiming a bundle (atomic transaction)
+**Blanket Run replaces that thread with one shared, live board.**
 
-`POST /api/claims` runs a single DynamoDB `TransactWriteItems` call with three conditional operations:
+## What it does
 
-| # | Key | Condition | Update |
+- **Shelters asking:** what each shelter needs, as a bar split into *delivered*, *on the way* and *still needed*.
+- **Collection points:** what each point has right now. New donations are logged as they arrive.
+- **Suggested runs:** nearby stock matched to open needs, shortest trips first. Two suggestions never promise the same stock.
+- **My runs:** claim a run, mark it picked up, mark it delivered, or release it back.
+- **When a need drops mid-route:** the run is flagged, and the volunteer can **split** it ("keep 4 here, send 6 on") or **redirect** all of it to the nearest shelter that still needs it, in one tap.
+- **Forgotten claims fix themselves:** a run claimed but not picked up within 2 hours goes back to the pool automatically.
+- **Tonight's map:** collection points, shelters and every active run as a live route.
+
+Works on phones. Falling pixel snow settles on the cards.
+
+### Try it in 60 seconds
+
+1. Run `node local-server.mjs` and open http://localhost:3210.
+2. Type your name at the top, then **Claim** a suggested run and press **I've picked it up**.
+3. Click **Try a double claim**. Two volunteers claim the same bundle at the same moment, and exactly one gets it.
+4. Press **edit** on the shelter you're heading to and lower its need. Your run turns amber. **Split** it or **redirect** it.
+
+---
+
+## The hard part, and how we solved it
+
+The brief: *keep stock accurate when two volunteers claim the same bundle, or when a shelter's needs change mid-route.*
+
+### 1. Two volunteers, one bundle
+
+A claim is **one DynamoDB transaction** (`TransactWriteItems`) with three conditions. Either all three pass, or nothing changes:
+
+| # | Item | Condition | Change |
 |---|---|---|---|
-| 1 | `POINT#<id>` / `STOCK#<cat>` | `qty >= :q` | `qty = qty - :q` |
-| 2 | `SHELTER#<id>` / `NEED#<cat>` | `open >= :q` | `open -= :q, pledged += :q, version += 1` |
-| 3 | `CLAIM#<uuid>` / `META` | `attribute_not_exists(pk)` | insert claim |
+| 1 | Stock at the collection point | still enough there (`qty >= :q`) | take it |
+| 2 | The shelter's need | still needed (`open >= :q`) | mark it on the way |
+| 3 | The claim | this request id is new (`attribute_not_exists`) | create it |
 
-All three succeed or none do.
+If 10 people tap **Claim** at once, exactly one transaction wins. The others are refused with a clear message ("Someone got there first: only 0 left"). They don't get an error, and stock is never double-booked.
 
-- Under parallel load, DynamoDB can cancel requests with `TransactionConflict` instead of `ConditionalCheckFailed`. `runTx()` retries those briefly with jitter (up to 4 attempts) so requests that still have stock go through and real conflicts return `409` instead of `500`.
-- Checking `attribute_not_exists(pk)` on the client-generated `claimId` makes retries idempotent, so a flaky network or double tap cannot subtract stock twice.
+- Condition 3 makes a retried request (bad network, double tap) safe. It can't take stock twice.
+- Under heavy contention DynamoDB can cancel a transaction with `TransactionConflict`. Those are retried briefly with jitter, so real conflicts return `409` and never `500`.
 
-### 2. Mid-route need changes (optimistic lock + split + redirect)
+**Measured against real DynamoDB (us-east-1):** 10 simultaneous claims gave **1 winner, 9 clean refusals, 0 errors**, and the stock and pledge counts matched afterwards.
 
-Every shelter need tracks `open = needed - pledged - delivered`.
+### 2. A shelter's need changes mid-route
 
-- Need updates (`PUT /api/shelters/{id}/needs/{category}`) check `version = :v` and retry on conflict.
-- When `open` drops below `0`, the newest active runs covering the surplus are flagged.
-  - **Split run** (`POST /api/claims/{id}/split`): a 4-item `TransactWriteItems` call that lowers the original claim (`qty = :orig`), creates a linked child claim (`splitFrom`, guarded by `attribute_not_exists(pk)`), restores the surplus to the original shelter (`pledged >= :m`), and pledges it to another shelter (`open >= :m`).
-  - **Redirect all** (`POST /api/claims/{id}/redirect`): moves the full claim from one shelter to another in a 3-item transaction.
-- `deliver`, `release`, `redirect`, and `split` all guard `status`, `shelterId`, `volunteer`, and `pledged >= :q` so racing actions cannot drive counts negative.
+Every need keeps the rule **`open = needed − pledged − delivered`**, and no action may break it.
 
-### 3. Stale unpicked claims (EventBridge + Lambda)
+- **Need edits** use optimistic locking (`version = :v`) and retry on conflict.
+- If `open` goes negative, the shelter is oversupplied. The newest runs headed there are flagged, just enough of them to cover the surplus.
+- **Split** is a 4-item transaction: shrink the run, create a linked child run, give the surplus back to the first shelter, and pledge it to the new one (only if that shelter still needs it).
+- **Redirect** is a 3-item transaction that moves the whole run.
+- **Deliver, release, redirect and split** all check that the run's status, shelter and owner haven't changed underneath them. Two racing actions can't push the counts out of line.
 
-`src/sweep.mjs` (`SweepFunction` in `template.yaml`) runs every 10 minutes via an EventBridge Schedule. Any claim still in `status = 'claimed'` older than `StaleMinutes` (default `120`) is returned to stock and reopened via a transaction whose condition strictly checks `#st = :claimed`, so a volunteer picking up at the same moment never loses their run.
+### 3. Forgotten claims
 
-### 4. First-load seeding guard
+An **EventBridge schedule** runs `SweepFunction` every 10 minutes. Runs still marked *claimed* after 2 hours (configurable) go back to stock. The release only succeeds if the run is still *claimed*, so a volunteer who picks up at the same moment never loses their run.
 
-On an empty table, `ensureSeeded()` writes a `META / SEEDED` item with `attribute_not_exists(pk)` before writing demo data, so simultaneous first visits cannot race and reset live stock.
+### 4. First load
 
-## Architecture
+Demo data loads only once. A `META / SEEDED` marker is written with `attribute_not_exists`, so two first visitors arriving together can't wipe live stock.
+
+---
+
+## Where AWS fits
 
 ```text
-Browser
-  |
-  v
-API Gateway (HTTP API) ---> AppFunction (Lambda, Node.js 22, arm64)
-                              serves static UI + /api/* routes
-                                   |
-                                   v
-                            Amazon DynamoDB (single table: pk/sk, on-demand, TTL on logs)
-                                   ^
-EventBridge (rate 10 min) ---> SweepFunction (Lambda, Node.js 22, arm64)
+Browser ──► API Gateway (HTTP API) ──► AppFunction (Lambda, Node.js 22, arm64)
+                                         serves the web app and /api/*
+                                               │
+                                               ▼
+                                   Amazon DynamoDB (single table, on-demand, TTL on activity log)
+                                               ▲
+EventBridge (every 10 min) ──────────► SweepFunction (Lambda) ─┘
 ```
 
-Everything is declared in [`template.yaml`](template.yaml) (AWS SAM) and fits in the free tier.
+- The whole stack is one **AWS SAM** template, [`template.yaml`](template.yaml). It passes `sam validate --lint` and `sam build`, and fits in the free tier.
+- **DynamoDB transactions and conditions** do all the conflict handling. There are no locks, queues or extra servers.
 
-### Sandbox deployment note
+**What's live right now.** We built on the free 8-hour AWS Workshop Studio sandbox. It only allows Lambda read access to DynamoDB, and it blocks CloudFormation, API Gateway and EventBridge. So:
 
-The full stack above passes `sam validate --lint` and `sam build`. Because the free AWS Workshop Studio sandbox limits Lambda execution roles via `WorkshopLambdaBoundary` to read-only DynamoDB access and blocks CloudFormation writes, API Gateway, and EventBridge rule creation:
+- The **live link** above is a real Lambda Function URL reading a real DynamoDB table (`blanket-run-table`, us-east-1). Writes there return a clear "read-only sandbox" message.
+- **Every write test** (claims, split, redirect, release, deliver, and the 10-way race) ran against that same real DynamoDB table from our machine. The results are below.
+- On a standard AWS account, `sam build` then `sam deploy --guided` deploys the full read/write stack, including API Gateway and EventBridge.
 
-- [`scripts/deploy-sandbox.ps1`](scripts/deploy-sandbox.ps1) deployed the live **`blanket-run-table`** DynamoDB table (`us-east-1`, `PAY_PER_REQUEST`, TTL on `expiresAt`) and **`blanket-run-app`** Lambda Function URL (`nodejs22.x`, `arm64`, `READ_ONLY=true`) using the permitted `WorkshopLambdaBoundary`.
-- All write, split, redirect, release, deliver, and 10-way race tests ran against that real `us-east-1` DynamoDB table under the sandbox's `WSParticipantRole`.
-- On a standard AWS account, `sam build && sam deploy --guided` deploys the full read/write stack including API Gateway and EventBridge.
+---
 
-## Running locally
+## Run it yourself
 
-Requires Node.js 20+ (zero runtime dependencies):
-
-```powershell
-node local-server.mjs   # starts at http://localhost:3210 with in-memory store
-node --test             # runs all 15 unit + handler tests
-```
-
-*(On Windows PowerShell where `npm.ps1` is blocked by execution policy, use `node` directly or `npm.cmd start`.)*
-
-To run the local server directly against a real DynamoDB table:
+Needs Node.js 20 or later. There are no dependencies to install.
 
 ```powershell
-$env:AWS_REGION = "us-east-1"
-$env:TABLE_NAME = "blanket-run-table"
 node local-server.mjs
 ```
 
-### Verification scripts
+```powershell
+node --test
+```
+
+The first starts the app at http://localhost:3210 with an in-memory store that applies the same rules as DynamoDB. The second runs 15 tests: 2-way and 10-way races, retries, over-pledging, split, redirect, release and deliver accounting, ownership, the stale-claim sweep, and HTTP routes.
+
+To point the local server at a real DynamoDB table:
+
+```powershell
+$env:AWS_REGION = "us-east-1"; $env:TABLE_NAME = "blanket-run-table"; node local-server.mjs
+```
+
+Concurrency and end-to-end checks:
 
 ```powershell
 node scripts/race.mjs http://localhost:3210
+```
+
+```powershell
 node scripts/verify-live.mjs http://localhost:3210 dynamodb
 ```
 
-Results recorded against **`blanket-run-table` (`us-east-1`)**:
+**Recorded results against `blanket-run-table` (us-east-1):**
 
 ```text
 1. Health OK (store=dynamodb, staleMinutes=120)
@@ -123,42 +157,46 @@ Finished in 1751 ms -> winners: 1, clean 409 refusals: 9, 500 errors: 0
 Invariant check PASSED: stock 40 -> 20, shelter pledged=20, open=0
 ```
 
-## Deploying with AWS SAM
+### Deploy the full stack (standard AWS account)
 
 ```powershell
 sam build
-sam deploy --guided   # stack: blanket-run, region: ap-south-1
 ```
 
-Set `AllowReset=false` for real use. Clean up with `sam delete`.
+```powershell
+sam deploy --guided
+```
 
-## API routes
+Use stack name `blanket-run` and region `ap-south-1`. Set `AllowReset=false` for real use. Remove everything with `sam delete`.
+
+---
+
+## API
 
 | Method | Path | Body |
 |---|---|---|
-| GET | `/api/health` | - |
-| GET | `/api/state` | - |
+| GET | `/api/health` | |
+| GET | `/api/state` | |
 | POST | `/api/claims` | `claimId, pointId, shelterId, category, qty, volunteer` |
-| POST | `/api/claims/{id}/pickup` | `volunteer` |
-| POST | `/api/claims/{id}/deliver` | `volunteer` |
-| POST | `/api/claims/{id}/release` | `volunteer` |
+| POST | `/api/claims/{id}/pickup` · `/deliver` · `/release` | `volunteer` |
 | POST | `/api/claims/{id}/redirect` | `volunteer, shelterId` |
 | POST | `/api/claims/{id}/split` | `splitId, volunteer, shelterId, qty` |
 | PUT | `/api/shelters/{id}/needs/{category}` | `needed` |
 | POST | `/api/points/{id}/stock` | `category, qty` |
-| POST | `/api/reset` | - |
+| POST | `/api/reset` | |
 
-Conflicts return `409` with `code`: `STOCK_GONE`, `NEED_COVERED`, `STALE_CLAIM`, `NOT_YOURS`, `SAME_SHELTER`, `NO_SHELTER`, `NO_CLAIM`, `INVALID_SPLIT`, `BUSY`.
+Conflicts return `409` with a `code`: `STOCK_GONE`, `NEED_COVERED`, `STALE_CLAIM`, `NOT_YOURS`, `SAME_SHELTER`, `NO_SHELTER`, `NO_CLAIM`, `INVALID_SPLIT`, `BUSY`.
 
-## Known limitations
+## Known limitations and what's next
 
-- No auth yet; volunteers identify themselves by name (planned: Amazon Cognito).
-- Demo data uses real Delhi neighbourhoods with approximate coordinates and sample quantities.
-- Suggestions use a greedy nearest-pair heuristic rather than a global routing solver.
-- Frontend polls every 4 seconds (planned: API Gateway WebSockets).
-- Stale-claim sweep scans `CLAIM#` rows; fine at nightly volunteer scale, would use a sparse GSI on `status` for larger traffic.
+- **No sign-in yet.** A volunteer is identified by the name they type. Next: Amazon Cognito.
+- **The board polls every 4 seconds.** Next: API Gateway WebSockets for instant updates.
+- **Suggestions use a greedy shortest-trip heuristic,** not a full route optimiser.
+- **The stale-claim sweep scans claim rows.** That's fine at one night's volume. At larger scale it would use a sparse index on status.
+- **Demo data** uses real Delhi neighbourhoods with approximate locations. The quantities are made up.
 
 ## Tools and credits
 
-- **AI tools used:** Claude Code (Anthropic) for the initial scaffold and UI/store draft; Antigravity (Google DeepMind) for DynamoDB concurrency review, atomic split implementation, EventBridge sweep, test suite expansion, and sandbox deployment.
-- **Libraries & fonts:** AWS SDK for JavaScript v3 (Apache 2.0, bundled in Lambda Node.js 22 runtime); Unbounded, Inter, and JetBrains Mono via Google Fonts (SIL OFL).
+- **AI tools used:** Claude Code (Anthropic) for the initial build and UI; Antigravity (Google DeepMind) for the DynamoDB concurrency review, run splitting, EventBridge sweep, extra tests and sandbox deployment.
+- **Libraries and fonts:** AWS SDK for JavaScript v3 (Apache 2.0, bundled in the Lambda Node.js 22 runtime); Unbounded, Inter and JetBrains Mono via Google Fonts (SIL Open Font License).
+- The pixel snow effect is inspired by the Winter Hacks event page. The code is our own.
